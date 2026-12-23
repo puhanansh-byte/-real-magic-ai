@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>REAL MAGIC AI</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#050716;color:#fff;font-family:system-ui,Arial}
+#game{position:fixed;inset:0}canvas{display:block}
+#hud{position:fixed;inset:0;pointer-events:none;padding:14px;display:flex;flex-direction:column;justify-content:space-between}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}.panel{background:#08142bd9;border:1px solid #3b83d966;border-radius:14px;padding:10px 13px;backdrop-filter:blur(8px);box-shadow:0 0 22px #187bff22}
+h1{font-size:17px;letter-spacing:2px;margin:0;color:#9deaff}.small{font-size:11px;color:#b7cce5}.stats{font-size:13px;margin-top:5px}
+#camBox{width:112px;height:146px;overflow:hidden;border-radius:13px;border:1px solid #62caff99;background:#101b30;position:relative}
+#video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}#camLabel{position:absolute;bottom:4px;left:5px;font-size:9px;background:#0009;padding:3px 5px;border-radius:5px}
+.bottom{display:flex;justify-content:space-between;align-items:end;gap:10px}.hint{max-width:65%;font-size:12px;line-height:1.45}
+button{pointer-events:auto;border:0;border-radius:12px;padding:12px 15px;background:linear-gradient(135deg,#157cf4,#7b3ff2);color:white;font-weight:700;font-size:14px;box-shadow:0 6px 24px #236eff55}
+#start{position:fixed;inset:0;background:radial-gradient(ellipse at 50% 35%,#142b55,#050716 70%);display:flex;align-items:center;justify-content:center;padding:22px;z-index:5}
+.dialog{max-width:420px;width:100%;text-align:center;background:#09152bea;border:1px solid #3e8cff77;border-radius:22px;padding:24px;box-shadow:0 0 50px #116bff33}
+.dialog h2{font-size:27px;letter-spacing:2px;margin:0 0 8px;color:#9deaff}.dialog p{color:#c1d2e8;font-size:14px;line-height:1.55}
+#status{min-height:20px;color:#ffd98c;font-size:12px;margin:10px 0}
+#spell{font-size:12px;color:#9deaff;margin-top:6px}
+@media(max-width:420px){#camBox{width:92px;height:120px}.hint{font-size:11px}.panel{padding:8px 10px}}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="hud">
+ <div class="top">
+  <div class="panel"><h1>REAL MAGIC AI</h1><div class="small">HAND-TRACKING TRAINING ARENA</div><div class="stats">Energy: <b id="energy">100</b>% &nbsp; Crystals: <b id="score">0</b></div><div id="spell">Ready for your gesture</div></div>
+  <div id="camBox"><video id="video" autoplay playsinline muted></video><div id="camLabel">CAMERA PREVIEW</div></div>
+ </div>
+ <div class="bottom">
+  <div class="panel hint" id="hint">Open palm: shield · Fist: charge · Point: lightning<br>Push hand forward: fireball · Swipe: magic wave · Both hands up: energy burst</div>
+  <button id="burst" type="button">CAST BURST</button>
+ </div>
+</div>
+<div id="start"><div class="dialog"><h2>REAL MAGIC AI</h2><p>Use your phone's front camera to control magic with real hand gestures. Keep one hand visible in good light. Camera access is used only while this page is open.</p><div id="status">Ready to start</div><button id="begin">ENABLE CAMERA & PLAY</button><p class="small">Best in Chrome on Android. Camera access requires HTTPS or localhost.</p></div></div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+
+const root=document.querySelector('#game'), video=document.querySelector('#video');
+const statusEl=document.querySelector('#status'), spellEl=document.querySelector('#spell');
+const energyEl=document.querySelector('#energy'), scoreEl=document.querySelector('#score');
+let renderer,scene,camera,handLandmarker,stream,energy=100,score=0,lastVideoTime=-1,lastGesture='',lastCast=0,prevX=null,prevY=null,prevZ=null,swipeCooldown=0;
+const clock=new THREE.Clock(), effects=[];
+function init3D(){
+ scene=new THREE.Scene();scene.background=new THREE.Color(0x050716);scene.fog=new THREE.Fog(0x050716,12,38);
+ camera=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,.1,100);camera.position.set(0,3.2,10);camera.lookAt(0,1,0);
+ renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));renderer.setSize(innerWidth,innerHeight);root.appendChild(renderer.domElement);
+ scene.add(new THREE.HemisphereLight(0x9ccaff,0x17102c,2));
+ const light=new THREE.PointLight(0x258bff,35,24);light.position.set(0,7,2);scene.add(light);
+ const floor=new THREE.Mesh(new THREE.CircleGeometry(16,64),new THREE.MeshStandardMaterial({color:0x0a1730,roughness:.75,metalness:.2}));floor.rotation.x=-Math.PI/2;floor.position.y=-.12;scene.add(floor);
+ const ringMat=new THREE.MeshBasicMaterial({color:0x1d82ff,transparent:true,opacity:.5});
+ for(let i=0;i<3;i++){let r=new THREE.Mesh(new THREE.TorusGeometry(2.2+i*.55,.025,8,100),ringMat);r.rotation.x=Math.PI/2;r.position.y=-.08+i*.01;scene.add(r)}
+ for(let i=0;i<65;i++){const s=new THREE.Mesh(new THREE.SphereGeometry(.025+Math.random()*.035,8,8),new THREE.MeshBasicMaterial({color:new THREE.Color().setHSL(.52+Math.random()*.18,.9,.65)}));s.position.set((Math.random()-.5)*22,Math.random()*8-1,(Math.random()-.5)*18);scene.add(s)}
+ const pillarMat=new THREE.MeshStandardMaterial({color:0x162b55,emissive:0x102d62,emissiveIntensity:.6,metalness:.5,roughness:.4});
+ for(let i=0;i<8;i++){let a=i*Math.PI/4;let p=new THREE.Mesh(new THREE.CylinderGeometry(.18,.28,3.4,8),pillarMat);p.position.set(Math.cos(a)*7,1.6,Math.sin(a)*6-2);scene.add(p)}
+ animate();
+}
+function burst(color=0x35caff,at=new THREE.Vector3(0,1.6,1)){
+ const g=new THREE.Group();scene.add(g);g.position.copy(at);
+ const mat=new THREE.MeshBasicMaterial({color,transparent:true,opacity:.95});
+ const orb=new THREE.Mesh(new THREE.SphereGeometry(.24,16,16),mat);g.add(orb);
+ const ring=new THREE.Mesh(new THREE.TorusGeometry(.5,.045,8,48),mat);g.add(ring);
+ const ring2=new THREE.Mesh(new THREE.TorusGeometry(.78,.025,8,48),mat);ring2.rotation.x=1.1;g.add(ring2);
+ effects.push({g,life:0,kind:'burst'});
+}
+function projectile(color=0xff6b25,dir=1){
+ const g=new THREE.Group();scene.add(g);g.position.set((Math.random()-.5)*1.5,1.7,2.2);
+ const m=new THREE.MeshBasicMaterial({color});g.add(new THREE.Mesh(new THREE.IcosahedronGeometry(.23,1),m));
+ const glow=new THREE.Mesh(new THREE.SphereGeometry(.38,12,12),new THREE.MeshBasicMaterial({color,transparent:true,opacity:.2}));g.add(glow);
+ effects.push({g,life:0,kind:'projectile',dir});
+}
+function shield(){burst(0x39aaff,new THREE.Vector3(0,1.6,2));spellEl.textContent='✦ MAGIC SHIELD ✦'}
+function castGesture(g,x=0,y=0){
+ const now=performance.now();if(now-lastCast<850)return;
+ lastCast=now;
+ if(g==='fist'){energy=Math.min(100,energy+8);spellEl.textContent='✦ CHARGING ENERGY ✦';burst(0x9b64ff);return}
+ if(energy<12){spellEl.textContent='Low energy — make a fist to recharge';return}
+ energy-=12;
+ if(g==='open'){shield()}
+ else if(g==='point'){spellEl.textContent='⚡ LIGHTNING';burst(0x9cecff,new THREE.Vector3(x*3,1.8-y*2,1));projectile(0x8eeaff)}
+ else if(g==='push'){spellEl.textContent='🔥 FIREBALL';projectile(0xff692e)}
+ else if(g==='wave'){spellEl.textContent='✦ MAGIC WAVE ✦';burst(0x55eaff)}
+ else if(g==='both'){energy=Math.max(0,energy-15);spellEl.textContent='✧ GRAND ENERGY BURST ✧';burst(0xd27aff);burst(0x42dfff,new THREE.Vector3(-1,1.5,1));burst(0xffb34f,new THREE.Vector3(1,1.5,1));score++}
+}
+function animate(){
+ requestAnimationFrame(animate);let dt=Math.min(clock.getDelta(),.05);
+ for(let i=effects.length-1;i>=0;i--){let e=effects[i];e.life+=dt;
+  if(e.kind==='projectile'){e.g.position.z-=dt*8;e.g.position.y+=Math.sin(e.life*8)*dt*.4;e.g.rotation.x+=dt*3}
+  else{let sc=1+e.life*2;e.g.scale.setScalar(sc);e.g.rotation.z+=dt*1.5}
+  if(e.life>(e.kind==='projectile'?2:0.65)){scene.remove(e.g);effects.splice(i,1);if(e.kind==='projectile'){score++;scoreEl.textContent=score}}
+ }
+ energyEl.textContent=Math.round(energy);renderer.render(scene,camera);
+}
+function fingersUp(lm){return [8,12,16,20].map((tip,i)=>tip.y<lm[[6,10,14,18][i]].y)}
+function classify(lm){
+ const up=fingersUp(lm),count=up.filter(Boolean).length;
+ const wrist=lm[0],palm=lm[9],index=lm[8],thumb=lm[4];
+ const fist=count===0,point=up[0]&&!up[1]&&!up[2]&&!up[3];
+ const open=count>=4;
+ const x=palm.x,y=palm.y;
+ const pushed=prevZ!==null && (prevZ-lm[9].z)>.075;
+ prevZ=lm[9].z;
+ if(pushed)return 'push';
+ let swipe=false;
+ if(prevX!==null&&performance.now()>swipeCooldown&&Math.abs(x-prevX)>.13){swipe=true;swipeCooldown=performance.now()+1000}
+ const dx=prevX===null?0:x-prevX;prevX=x;prevY=y;
+ if(fist)return 'fist';if(open)return 'open';if(point)return 'point';
+ if(swipe&&Math.abs(dx)>.13)return 'wave';
+ return '';
+}
+async function start(){
+ document.querySelector('#begin').disabled=true;statusEl.textContent='Requesting camera permission…';
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+  video.srcObject=stream;await video.play();
+  statusEl.textContent='Loading hand tracking AI…';
+  const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  handLandmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'GPU'},runningMode:'VIDEO',numHands:2});
+  init3D();document.querySelector('#start').style.display='none';detect();
+ }catch(e){statusEl.textContent='Could not start: '+(e.message||e)+'. Use Chrome over HTTPS and allow camera.';document.querySelector('#begin').disabled=false}
+}
+function detect(){
+ if(video.readyState>=2&&video.currentTime!==lastVideoTime){
+  lastVideoTime=video.currentTime;
+  const res=handLandmarker.detectForVideo(video,performance.now());
+  if(res.landmarks?.length){
+   const lm=res.landmarks[0],g=classify(lm);
+   if(res.landmarks.length>=2 && res.landmarks[0][0].y<.45 && res.landmarks[1][0].y<.45){
+    if(lastGesture!=='both'){castGesture('both',0,0)}lastGesture='both';
+   }else if(g && g!==lastGesture){castGesture(g,(.5-lm[9].x)*2,lm[9].y);lastGesture=g}
+   else if(!g){lastGesture=''}
+  }else{lastGesture='';prevX=null;prevZ=null}
+ }
+ requestAnimationFrame(detect);
+}
+document.querySelector('#begin').addEventListener('click',start);
+document.querySelector('#burst').addEventListener('click',()=>castGesture('both'));
+addEventListener('resize',()=>{if(camera&&renderer){camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)}});
+</script>
+</body></html>
